@@ -162,6 +162,12 @@ export const IncludeScripts = props => {
       window.gtag = function gtag() {
         dataLayer.push(arguments);
       };
+      // Solo medimos en producción. En las vistas previas de Render, localhost y cualquier otro
+      // dominio, apagamos GA4 con la bandera oficial de Google para no ensuciar los datos.
+      const GA_PRODUCTION_HOSTS = ['geopetshop.com', 'www.geopetshop.com'];
+      if (!GA_PRODUCTION_HOSTS.includes(window.location.hostname)) {
+        window[`ga-disable-${googleAnalyticsId}`] = true;
+      }
       gtag('js', new Date());
       gtag('config', googleAnalyticsId, {
         cookie_flags: 'SameSite=None;Secure',
