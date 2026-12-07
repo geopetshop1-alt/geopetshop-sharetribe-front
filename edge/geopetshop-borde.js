@@ -52,8 +52,9 @@ export default {
       method: request.method,
       headers,
       redirect: 'manual',
-      cf: cacheable ? { cacheEverything: true } : { cacheTtl: 0 },
     };
+    if (cacheable) init.cf = { cacheEverything: true };
+    else init.cache = 'no-store';
     if (!isRead) init.body = request.body;
 
     let response = await fetch(originUrl, init);
