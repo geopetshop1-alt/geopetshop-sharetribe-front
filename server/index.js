@@ -179,6 +179,19 @@ app.use(
 );
 app.use(cookieParser());
 
+// Pieza 154: rechazar tráfico que no viene de Cloudflare (salvo el chequeo de salud de Render).
+app.use((req, res, next) => {
+  if (!ORIGIN_SHARED_SECRET || req.path === '/_status.json') {
+    return next();
+  }
+  const received = String(req.get('x-origen-andacollo') || '');
+  const expected = ORIGIN_SHARED_SECRET;
+  const ok =
+    received.length === expected.length &&
+    require('crypto').timingSafeEqual(Buffer.from(received), Buffer.from(expected));
+  return ok ? next() : res.status(403).send('Forbidden');
+});
+
 // We don't serve favicon.ico from root. PNG images are used instead for icons through link elements.
 app.get('/favicon.ico', (req, res) => {
   res.status(404).send('favicon.ico not found.');
@@ -235,6 +248,31 @@ app.use('/api', apiRouter);
 const noCacheHeaders = {
   'Cache-control': 'no-cache, no-store, must-revalidate',
 };
+
+// Pieza 154 (Andacollo, 07/12/2026): caché pública en el borde (Cloudflare) solo para
+// páginas públicas vistas por visitantes SIN sesión iniciada. Apagado por defecto:
+// se enciende con PUBLIC_HTML_CACHE_SECONDS > 0 (ej. 600). Nunca se cachea con CSP con nonce,
+// ni respuestas que no sean 200, ni a usuarios con sesión (cookie con refresh_token).
+const PUBLIC_HTML_CACHE_SECONDS = parseInt(process.env.PUBLIC_HTML_CACHE_SECONDS || '0', 10) || 0;
+const PUBLIC_CACHE_PATHS = [/^\/$/, /^\/s\/?$/, /^\/l\/(?!new(\/|$))[^/]+(\/[^/]+)?\/?$/, /^\/p\/[^/]+\/?$/];
+const hasUserSession = req =>
+  Object.entries(req.cookies || {}).some(
+    ([name, value]) => /^st-.+-token$/.test(name) && String(value).includes('refresh_token')
+  );
+const isPublicCacheable = req =>
+  PUBLIC_HTML_CACHE_SECONDS > 0 &&
+  !cspEnabled &&
+  req.method === 'GET' &&
+  PUBLIC_CACHE_PATHS.some(re => re.test(req.path)) &&
+  !hasUserSession(req);
+const publicCacheHeaders = () => ({
+  'Cache-Control': `public, max-age=0, s-maxage=${PUBLIC_HTML_CACHE_SECONDS}, stale-while-revalidate=86400, stale-if-error=86400`,
+});
+
+// Pieza 154: el servidor solo acepta tráfico que llega por Cloudflare.
+// Cloudflare agrega el encabezado x-origen-andacollo con un secreto (ORIGIN_SHARED_SECRET).
+// Si la variable no está configurada, no se aplica (para desarrollo y para el corte).
+const ORIGIN_SHARED_SECRET = process.env.ORIGIN_SHARED_SECRET || '';
 
 app.get('/{*splat}', async (req, res) => {
   if (req.url.startsWith('/static/')) {
@@ -346,6 +384,12 @@ app.get('/{*splat}', async (req, res) => {
         // 404 should be returned
         res.status(404).send(html);
       } else {
+        if (isPublicCacheable(req)) {
+          // Pieza 154: la respuesta es igual para cualquier visitante anónimo.
+          // No se manda la cookie del token anónimo para que la copia sea compartible.
+          res.removeHeader('Set-Cookie');
+          res.set(publicCacheHeaders());
+        }
         res.send(html);
       }
     })
