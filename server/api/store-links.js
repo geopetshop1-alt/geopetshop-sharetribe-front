@@ -25,7 +25,7 @@ const createHandler = getLinks => async (req, res) => {
   try {
     const links = await getLinks(clientifyAddressId);
     // El borde (Cloudflare) puede guardar la respuesta: es igual para todos y no tiene datos privados.
-    res.set('Cache-Control', 'public, max-age=60, s-maxage=300');
+    res.set('Cache-Control', 'public, max-age=0, s-maxage=60');
     return res.status(200).json(links);
   } catch (e) {
     res.set('Cache-Control', 'no-store');

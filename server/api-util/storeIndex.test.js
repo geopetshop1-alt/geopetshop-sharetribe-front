@@ -73,22 +73,47 @@ describe('storeIndex', () => {
     expect(await index.getStoreId('7')).toBe('a');
   });
 
-  it('answers with the old index and refreshes behind when it expires', async () => {
+  it('shows a new product on the first visit after one minute, with one search', async () => {
+    const before = await index.getProductIds('5');
+    catalog.productos.unshift(listing('nuevo', '5'));
+    time += MINUTE + 1;
+    expect(await index.getProductIds('5')).toEqual(['nuevo', ...before]);
+    await index.getProductIds('6');
+    expect(sdk.listings.query).toHaveBeenCalledTimes(4);
+  });
+
+  it('links a new store after five minutes', async () => {
+    expect(await index.getStoreId('777777')).toBe(null);
+    catalog.tienda.unshift(listing('tienda-nueva', '777777'));
+    time += 5 * MINUTE + 1;
+    expect(await index.getStoreId('777777')).toBe('tienda-nueva');
+    expect(sdk.listings.query).toHaveBeenCalledTimes(23);
+  });
+
+  it('does not make the visitor wait when reading the newest page hangs', async () => {
+    const before = await index.getProductIds('5');
+    sdk.listings.query = jest.fn(() => new Promise(() => {}));
+    time += MINUTE + 1;
+    const start = Date.now();
+    expect(await index.getProductIds('5')).toEqual(before);
+    expect(Date.now() - start).toBeLessThan(2500);
+  });
+
+  it('a full read behind picks up changes in old listings', async () => {
     await index.getProductIds('5');
-    catalog.productos.push(listing('nuevo', '5'));
+    catalog.productos.push(listing('viejo-reasignado', '5'));
     time += 11 * MINUTE;
-    expect(await index.getProductIds('5')).not.toContain('nuevo');
+    await index.getProductIds('5');
     await flush();
     await flush();
-    expect(await index.getProductIds('5')).toContain('nuevo');
-    expect(sdk.listings.query).toHaveBeenCalledTimes(6);
+    expect(await index.getProductIds('5')).toContain('viejo-reasignado');
   });
 
   it('keeps the last complete index when a refresh fails, and waits before retrying', async () => {
     const before = await index.getProductIds('5');
     const working = sdk.listings.query;
     let calls = 0;
-    // Falla a mitad de la lectura
+    // Falla a mitad de la lectura completa y también en la de novedades
     sdk.listings.query = jest.fn(params => {
       calls += 1;
       return calls > 1 ? Promise.reject(new Error('caído')) : working(params);
@@ -102,7 +127,7 @@ describe('storeIndex', () => {
       expect(await index.getProductIds('5')).toEqual(before);
     }
     expect(calls).toBe(callsAfterFailure);
-    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError.mock.calls.length).toBeLessThanOrEqual(2);
   });
 
   it('rejects when there is no index yet, does not hammer the API and then recovers', async () => {

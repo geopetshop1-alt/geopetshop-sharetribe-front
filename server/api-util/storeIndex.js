@@ -10,7 +10,9 @@
  * Reglas:
  * - Lee como visitante anónimo: solo entran publicaciones que cualquiera puede ver.
  * - Una sola lectura a la vez, aunque lleguen muchas visitas juntas.
- * - Al vencer, responde con lo que tiene y actualiza por detrás.
+ * - Lo nuevo aparece enseguida: Sharetribe devuelve primero lo más nuevo, así que cada poco se
+ *   lee solo la primera página (1 búsqueda) y se suma lo que falte. Esa lectura se espera, con tope.
+ * - La lectura completa, al vencer, se hace por detrás: responde con lo que tiene.
  * - Si la lectura falla, conserva el último índice completo y espera antes de reintentar.
  *   Nunca reemplaza un índice completo por uno parcial.
  */
@@ -19,6 +21,8 @@ const PER_PAGE = 100;
 const MAX_PAGES = 100;
 const PARALLEL_PAGES = 4;
 const RETRY_DELAY_MS = 60 * 1000;
+// Lo máximo que una visita espera la lectura de novedades.
+const NEWEST_WAIT_MS = 1500;
 
 const minutes = n => n * 60 * 1000;
 
@@ -65,12 +69,38 @@ const readAll = async (sdk, listingType, onError) => {
   return idsByAddress;
 };
 
-const createCollection = ({ listingType, ttl, getSdk, now, onError }) => {
+// Suma al índice las publicaciones nuevas, manteniendo el orden (más nuevas primero).
+const addNewest = (idsByAddress, listings) => {
+  [...listings].reverse().forEach(listing => {
+    const address = listing?.attributes?.metadata?.clientifyAddressId;
+    const id = listing?.id?.uuid;
+    if (!address || !id) {
+      return;
+    }
+    const key = String(address);
+    const ids = idsByAddress.get(key) || [];
+    if (!ids.includes(id)) {
+      idsByAddress.set(key, [id, ...ids]);
+    }
+  });
+};
+
+const waitAtMost = (promise, ms) => {
+  let timer;
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(resolve, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
+const createCollection = ({ listingType, ttl, newestTTL, getSdk, now, onError }) => {
   let data = null;
   let expiresAt = 0;
   let retryAt = 0;
   let lastError = null;
   let pending = null;
+  let newestExpiresAt = 0;
+  let pendingNewest = null;
 
   const refresh = () => {
     if (!pending) {
@@ -79,6 +109,7 @@ const createCollection = ({ listingType, ttl, getSdk, now, onError }) => {
         .then(result => {
           data = result;
           expiresAt = now() + ttl;
+          newestExpiresAt = now() + newestTTL;
           lastError = null;
         })
         .catch(e => {
@@ -93,6 +124,28 @@ const createCollection = ({ listingType, ttl, getSdk, now, onError }) => {
     return pending;
   };
 
+  const refreshNewest = () => {
+    if (!pendingNewest) {
+      // Se marca antes de leer: si falla, se reintenta recién en el próximo turno.
+      newestExpiresAt = now() + newestTTL;
+      const target = data;
+      pendingNewest = Promise.resolve()
+        .then(() => readPage(getSdk(), listingType, 1))
+        .then(result => {
+          addNewest(target, result.listings);
+          // Si mientras tanto terminó una lectura completa, también se suma ahí.
+          if (data !== target) {
+            addNewest(data, result.listings);
+          }
+        })
+        .catch(onError)
+        .finally(() => {
+          pendingNewest = null;
+        });
+    }
+    return pendingNewest;
+  };
+
   return async address => {
     const canTry = now() >= retryAt;
     if (!data) {
@@ -102,8 +155,13 @@ const createCollection = ({ listingType, ttl, getSdk, now, onError }) => {
       if (!data) {
         throw lastError;
       }
-    } else if (now() >= expiresAt && canTry) {
-      refresh();
+    } else {
+      if (now() >= expiresAt && canTry) {
+        refresh();
+      }
+      if (pendingNewest || now() >= newestExpiresAt) {
+        await waitAtMost(refreshNewest(), NEWEST_WAIT_MS);
+      }
     }
     return data.get(String(address)) || [];
   };
@@ -116,6 +174,8 @@ const createCollection = ({ listingType, ttl, getSdk, now, onError }) => {
  * @param {Function} [params.now] clock (for tests)
  * @param {number} [params.productsTTL] ms
  * @param {number} [params.storesTTL] ms
+ * @param {number} [params.newestProductsTTL] ms
+ * @param {number} [params.newestStoresTTL] ms
  */
 exports.createStoreIndex = ({
   getSdk,
@@ -123,10 +183,22 @@ exports.createStoreIndex = ({
   now = Date.now,
   productsTTL = minutes(10),
   storesTTL = minutes(60),
+  newestProductsTTL = minutes(1),
+  newestStoresTTL = minutes(5),
 }) => {
   const common = { getSdk, now, onError };
-  const products = createCollection({ ...common, listingType: 'productos', ttl: productsTTL });
-  const stores = createCollection({ ...common, listingType: 'tienda', ttl: storesTTL });
+  const products = createCollection({
+    ...common,
+    listingType: 'productos',
+    ttl: productsTTL,
+    newestTTL: newestProductsTTL,
+  });
+  const stores = createCollection({
+    ...common,
+    listingType: 'tienda',
+    ttl: storesTTL,
+    newestTTL: newestStoresTTL,
+  });
 
   return {
     getProductIds: address => products(address),
