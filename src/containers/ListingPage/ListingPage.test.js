@@ -27,6 +27,7 @@ import {
 
 import { addMarketplaceEntities } from '../../ducks/marketplaceData.duck';
 
+import * as api from '../../util/api';
 import reducer, { showListing, loadData, setInitialValues } from './ListingPage.duck';
 
 import ActionBar from './Notifications/ActionBar';
@@ -351,6 +352,14 @@ describe('Duck', () => {
         showListingError: null,
         reviews: [],
         fetchReviewsError: null,
+        storeProducts: [],
+        fetchStoreProductsInProgress: false,
+        fetchStoreProductsError: null,
+        linkedStore: null,
+        fetchLinkedStoreInProgress: false,
+        fetchLinkedStoreFinished: false,
+        fetchLinkedStoreError: null,
+        listingRedirect: null,
         monthlyTimeSlots: {},
         timeSlotsForDate: {},
         lineItems: null,
@@ -714,6 +723,97 @@ describe('Duck', () => {
       expect(relevantActions[4].type).toBe('ListingPage/showListing/fulfilled');
       expect(relevantActions[5].type).toBe('auth/authInfo/fulfilled');
     });
+  });
+});
+
+describe('Pieza 229: store data without reading the whole catalog', () => {
+  const uuid = n => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+  const makeListing = (n, listingType, clientifyAddressId) =>
+    createListing(uuid(n), { publicData: { listingType }, metadata: { clientifyAddressId } });
+  const response = data => ({ data: { data, include: [] } });
+  const pageConfig = {
+    ...getHostedConfiguration(),
+    layout: { listingImage: { aspectWidth: 1, aspectHeight: 1, variantPrefix: 'listing-card' } },
+    listing: { listingFields: [] },
+    accessControl: { marketplace: { private: false } },
+  };
+
+  const visit = async listings => {
+    const byId = id => listings.find(l => l.id.uuid === id.uuid);
+    const sdk = {
+      listings: {
+        show: jest.fn(({ id }) => Promise.resolve(response(byId(id)))),
+        query: jest.fn(({ ids }) =>
+          Promise.resolve(response(listings.filter(l => ids.includes(l.id.uuid))))
+        ),
+      },
+      reviews: { query: jest.fn(() => Promise.resolve(response([]))) },
+      currentUser: { show: jest.fn(() => Promise.resolve({})) },
+      authInfo: jest.fn(() => Promise.resolve({})),
+    };
+    const store = configureStore({ initialState: {}, sdk });
+    await store.dispatch(loadData({ id: listings[0].id.uuid }, null, pageConfig));
+    await waitFor(() => {
+      const state = store.getState().ListingPage;
+      expect(state.fetchStoreProductsInProgress || state.fetchLinkedStoreInProgress).toBe(false);
+    });
+    return { sdk, state: store.getState().ListingPage };
+  };
+
+  let productIds;
+  let storeId;
+  beforeEach(() => {
+    productIds = jest.spyOn(api, 'fetchStoreProductIds');
+    storeId = jest.spyOn(api, 'fetchStoreId');
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('store with products: one search, no linked store lookup, foreign products left out', async () => {
+    const listings = [
+      makeListing(1, 'tienda', '10'),
+      makeListing(2, 'productos', '10'),
+      makeListing(3, 'productos', '99'),
+    ];
+    productIds.mockResolvedValue([uuid(2), uuid(3)]);
+    const { sdk, state } = await visit(listings);
+    expect(sdk.listings.query).toHaveBeenCalledTimes(1);
+    expect(storeId).not.toHaveBeenCalled();
+    expect(state.storeProducts.map(p => p.id.uuid)).toEqual([uuid(2)]);
+  });
+
+  it('store without products: no searches', async () => {
+    productIds.mockResolvedValue([]);
+    const { sdk, state } = await visit([makeListing(1, 'tienda', '10')]);
+    expect(sdk.listings.query).not.toHaveBeenCalled();
+    expect(state.storeProducts).toEqual([]);
+    expect(state.fetchStoreProductsError).toBe(null);
+  });
+
+  it('product: finds its store by id, without searches', async () => {
+    storeId.mockResolvedValue(uuid(1));
+    const { sdk, state } = await visit([
+      makeListing(2, 'productos', '10'),
+      makeListing(1, 'tienda', '10'),
+    ]);
+    expect(sdk.listings.query).not.toHaveBeenCalled();
+    expect(state.linkedStore.id.uuid).toBe(uuid(1));
+    expect(state.fetchLinkedStoreFinished).toBe(true);
+  });
+
+  it('product: never links a store that belongs to someone else', async () => {
+    storeId.mockResolvedValue(uuid(1));
+    const { state } = await visit([
+      makeListing(2, 'productos', '10'),
+      makeListing(1, 'tienda', '99'),
+    ]);
+    expect(state.linkedStore).toBe(null);
+  });
+
+  it('if the index is down, the page shows the error and does not read the catalog', async () => {
+    productIds.mockRejectedValue(new Error('503'));
+    const { sdk, state } = await visit([makeListing(1, 'tienda', '10')]);
+    expect(sdk.listings.query).not.toHaveBeenCalled();
+    expect(state.fetchStoreProductsError).toBeTruthy();
   });
 });
 

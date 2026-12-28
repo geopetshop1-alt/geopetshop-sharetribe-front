@@ -595,7 +595,7 @@ useEffect(() => {
               whatsappOrigen={isProductListing ? 'producto' : 'comercio'}
               whatsappClientifyContactId={clientifyContactId}
               whatsappLookupInProgress={fetchLinkedStoreInProgress}
-              whatsappLookupFinished={fetchLinkedStoreFinished}
+              whatsappLookupFinished={isStoreListing || fetchLinkedStoreFinished}
             />
           </div>
         </div>

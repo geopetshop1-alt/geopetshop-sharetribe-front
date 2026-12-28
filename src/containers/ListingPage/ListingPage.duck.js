@@ -3,7 +3,7 @@ import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { types as sdkTypes, createImageVariantConfig } from '../../util/sdkLoader';
 import { storableError } from '../../util/errors';
 import { addMarketplaceEntities } from '../../ducks/marketplaceData.duck';
-import { transactionLineItems } from '../../util/api';
+import { fetchStoreId, fetchStoreProductIds, transactionLineItems } from '../../util/api';
 import * as log from '../../util/log';
 import { denormalisedResponseEntities } from '../../util/data';
 import {
@@ -370,6 +370,11 @@ export const fetchTransactionLineItems = ({ orderData, listingId, isOwnListing }
 // Fetch Store Products   //
 ////////////////////////////
 
+const MAX_IDS_PER_QUERY = 100;
+
+const belongsToStore = (listing, clientifyAddressId) =>
+  String(listing?.attributes?.metadata?.clientifyAddressId || '') === String(clientifyAddressId);
+
 const fetchStoreProductsPayloadCreator = async (
   { clientifyAddressId, config },
   { rejectWithValue, extra: sdk }
@@ -386,41 +391,38 @@ const fetchStoreProductsPayloadCreator = async (
     } = config.layout.listingImage;
     const aspectRatio = aspectHeight / aspectWidth;
 
-    const perPage = 100;
-    let page = 1;
-    let allProducts = [];
-    let totalPages = 1;
+    // El servidor dice qué productos son de esta tienda; acá se piden solo esos, por id.
+    // No volver a recorrer el catálogo por visita: cada página cuesta una búsqueda.
+    const productIds = await fetchStoreProductIds(clientifyAddressId);
+    const idChunks = [];
+    for (let i = 0; i < productIds.length; i += MAX_IDS_PER_QUERY) {
+      idChunks.push(productIds.slice(i, i + MAX_IDS_PER_QUERY));
+    }
 
-    do {
-      const response = await sdk.listings.query({
-        pub_listingType: 'productos',
-        perPage,
-        page,
-        include: ['images'],
-        'fields.image': [
-          `variants.${variantPrefix}`,
-          `variants.${variantPrefix}-2x`,
-          `variants.${variantPrefix}-4x`,
-          `variants.${variantPrefix}-6x`,
-        ],
-        ...createImageVariantConfig(`${variantPrefix}`, 400, aspectRatio),
-        ...createImageVariantConfig(`${variantPrefix}-2x`, 800, aspectRatio),
-        ...createImageVariantConfig(`${variantPrefix}-4x`, 1600, aspectRatio),
-        ...createImageVariantConfig(`${variantPrefix}-6x`, 2400, aspectRatio),
-      });
-
-      const products = denormalisedResponseEntities(response);
-
-      allProducts = [...allProducts, ...products];
-      totalPages = response.data.meta.totalPages || 1;
-      page += 1;
-    } while (page <= totalPages);
-
-    return allProducts.filter(
-      product =>
-        String(product?.attributes?.metadata?.clientifyAddressId || '') ===
-        String(clientifyAddressId)
+    const responses = await Promise.all(
+      idChunks.map(ids =>
+        sdk.listings.query({
+          ids,
+          perPage: MAX_IDS_PER_QUERY,
+          include: ['images'],
+          'fields.image': [
+            `variants.${variantPrefix}`,
+            `variants.${variantPrefix}-2x`,
+            `variants.${variantPrefix}-4x`,
+            `variants.${variantPrefix}-6x`,
+          ],
+          ...createImageVariantConfig(`${variantPrefix}`, 400, aspectRatio),
+          ...createImageVariantConfig(`${variantPrefix}-2x`, 800, aspectRatio),
+          ...createImageVariantConfig(`${variantPrefix}-4x`, 1600, aspectRatio),
+          ...createImageVariantConfig(`${variantPrefix}-6x`, 2400, aspectRatio),
+        })
+      )
     );
+
+    // Se verifica igual que cada producto sea de este comercio.
+    return responses
+      .flatMap(response => denormalisedResponseEntities(response))
+      .filter(product => belongsToStore(product, clientifyAddressId));
   } catch (e) {
     return rejectWithValue(storableError(e));
   }
@@ -448,34 +450,14 @@ const fetchLinkedStorePayloadCreator = async (
       return null;
     }
 
-    const perPage = 100;
-    let page = 1;
-    let totalPages = 1;
+    const storeId = await fetchStoreId(clientifyAddressId);
+    if (!storeId) {
+      return null;
+    }
 
-    do {
-      const response = await sdk.listings.query({
-        pub_listingType: 'tienda',
-        perPage,
-        page,
-      });
-
-      const stores = denormalisedResponseEntities(response);
-
-      const linkedStore = stores.find(
-        store =>
-          String(store?.attributes?.metadata?.clientifyAddressId || '') ===
-          String(clientifyAddressId)
-      );
-
-      if (linkedStore) {
-        return linkedStore;
-      }
-
-      totalPages = response.data.meta.totalPages || 1;
-      page += 1;
-    } while (page <= totalPages);
-
-    return null;
+    const response = await sdk.listings.show({ id: new UUID(storeId) });
+    const store = denormalisedResponseEntities(response)[0];
+    return belongsToStore(store, clientifyAddressId) ? store : null;
   } catch (e) {
     return rejectWithValue(storableError(e));
   }
@@ -744,17 +726,24 @@ export const loadData = (params, search, config) => (dispatch, getState, sdk) =>
     const listingType = listing?.attributes?.publicData?.listingType;
     const clientifyAddressId = listing?.attributes?.metadata?.clientifyAddressId;
 
-    if (listingType === 'tienda' && clientifyAddressId && !hasNoViewingRights) {
-      dispatch(fetchStoreProducts(clientifyAddressId, config));
+    // Estos datos se piden en el navegador. En el servidor nadie espera el resultado:
+    // era consumo que se tiraba.
+    const isBrowser = typeof window !== 'undefined';
+    const canFetchStoreData = isBrowser && clientifyAddressId && !hasNoViewingRights;
+
+    if (listingType === 'tienda' && canFetchStoreData) {
+      // La ficha muestra el error desde el estado; acá solo se registra.
+      dispatch(fetchStoreProducts(clientifyAddressId, config)).catch(e =>
+        log.error(e, 'fetch-store-products-failed', { clientifyAddressId })
+      );
     }
 
     // Resuelve la tienda vinculada como fallback para WhatsApp.
-    if (
-      ['tienda', 'productos', 'servicios'].includes(listingType) &&
-      clientifyAddressId &&
-      !hasNoViewingRights
-    ) {
-      dispatch(fetchLinkedStore(clientifyAddressId));
+    // La ficha de una tienda no la necesita: ya es la tienda.
+    if (['productos', 'servicios'].includes(listingType) && canFetchStoreData) {
+      dispatch(fetchLinkedStore(clientifyAddressId)).catch(e =>
+        log.error(e, 'fetch-linked-store-failed', { clientifyAddressId })
+      );
     }
 
     const transactionProcessAlias = listing?.attributes?.publicData?.transactionProcessAlias || '';

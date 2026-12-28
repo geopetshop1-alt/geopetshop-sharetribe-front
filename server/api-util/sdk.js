@@ -138,6 +138,19 @@ exports.getSdk = (req, res) => {
   });
 };
 
+// Anonymous SDK for server-side reads of public data. It never sees the visitor's cookies.
+exports.getAnonymousSdk = () => {
+  return sharetribeSdk.createInstance({
+    transitVerbose: TRANSIT_VERBOSE,
+    clientId: CLIENT_ID,
+    httpAgent,
+    httpsAgent,
+    tokenStore: sharetribeSdk.tokenStore.memoryStore(),
+    typeHandlers,
+    ...baseUrlMaybe,
+  });
+};
+
 // Trusted token is powerful, it should not be passed away from the server.
 exports.getTrustedSdk = req => {
   const userToken = getUserToken(req);

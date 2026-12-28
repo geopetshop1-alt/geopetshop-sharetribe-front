@@ -100,6 +100,18 @@ const post = (path, body, options = {}) => {
   return request(path, requestOptions);
 };
 
+// Pieza 229: ids of the listings that belong to a store (clientifyAddressId).
+//
+// See `server/api/store-links.js`. The answer is public and the same for every visitor.
+const getStoreLinks = (clientifyAddressId, resource) =>
+  request(`/api/store-links/${encodeURIComponent(clientifyAddressId)}/${resource}`, {
+    method: methods.GET,
+  });
+export const fetchStoreProductIds = clientifyAddressId =>
+  getStoreLinks(clientifyAddressId, 'products').then(data => data.productIds);
+export const fetchStoreId = clientifyAddressId =>
+  getStoreLinks(clientifyAddressId, 'store').then(data => data.storeId);
+
 // Fetch transaction line items from the local API endpoint.
 //
 // See `server/api/transaction-line-items.js` to see what data should
