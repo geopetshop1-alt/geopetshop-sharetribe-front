@@ -19,6 +19,7 @@ const deleteAccount = require('./api/delete-account');
 const whatsappClick = require('./api/whatsapp-click');
 const listingView = require('./api/listing-view');
 const searchNoResults = require('./api/search-no-results');
+const { productLinks, storeLink } = require('./api/store-links');
 
 const createUserWithIdp = require('./api/auth/createUserWithIdp');
 
@@ -62,6 +63,8 @@ router.post('/delete-account', deleteAccount);
 router.post('/whatsapp-click', express.json(), whatsappClick);
 router.post('/listing-view', express.json(), listingView);
 router.post('/search-no-results', express.json(), searchNoResults);
+router.get('/store-links/:clientifyAddressId/products', productLinks);
+router.get('/store-links/:clientifyAddressId/store', storeLink);
 
 // Create user with identity provider (e.g. Facebook or Google)
 // This endpoint is called to create a new user after user has confirmed
