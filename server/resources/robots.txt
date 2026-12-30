@@ -2,6 +2,13 @@
 # Hello bot! There are some routes that need authentication. You should avoid them :)
 #
 
+# Robots de herramientas SEO: juntan datos para vender informes y no nos traen visitas.
+# Pieza 229b, 29/12/2026. Google, Bing y Meta siguen entrando con la regla general.
+User-agent: SemrushBot
+User-agent: AhrefsBot
+User-agent: MJ12bot
+Disallow: /
+
 User-agent: *
 Disallow: /profile-settings
 Disallow: /l/new

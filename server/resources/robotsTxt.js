@@ -37,6 +37,11 @@ const cache = createTTLCache(ttl);
 
 // Fallback data if something failes with streams
 const fallbackRobotsTxt = `
+User-agent: SemrushBot
+User-agent: AhrefsBot
+User-agent: MJ12bot
+Disallow: /
+
 User-agent: *
 Disallow: /profile-settings
 Disallow: /l/new
